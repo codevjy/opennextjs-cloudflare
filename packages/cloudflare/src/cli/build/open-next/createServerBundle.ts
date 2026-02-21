@@ -176,8 +176,67 @@ async function generateBundle(
 		copyMiddlewareResources(options, middlewareManifest.middleware["/"], outPackagePath);
 	}
 
-	// Copy open-next.config.mjs
+// -------------------------------------------------------------------------
+	// FIX START: "Zombie Killer" Strategy
+	// -------------------------------------------------------------------------
+	
+	// 1. Identify the Source File
+	// Based on your logs, the source is definitely at:
+	const sourceConfigPath = path.join(options.buildDir, "open-next.config.mjs");
+	//const sourceConfigPath = path.join(options.buildDir, ".open-next", ".build", "open-next.config.mjs");
+	
+	// 2. Fix Source Permissions (This part was working!)
+	try {
+		if (fs.existsSync(sourceConfigPath)) {
+			fs.chmodSync(sourceConfigPath, 0o644);
+		}
+	} catch (e) { /* ignore */ }
+
+	// 3. Run the Helper (This creates the corrupt "zombie" file)
 	buildHelper.copyOpenNextConfig(options.buildDir, outPackagePath, true);
+
+	// 4. DESTINATION FIX: Delete the zombie and rewrite it cleanly
+	try {
+		console.log(`[Fix] Scanning for zombie files in: ${outPackagePath}`);
+		
+		const replaceZombieFile = (dir: string) => {
+			const files = fs.readdirSync(dir);
+			for (const file of files) {
+				const fullPath = path.join(dir, file);
+				try {
+					const stats = fs.statSync(fullPath);
+					if (stats.isDirectory()) {
+						replaceZombieFile(fullPath);
+					} else if (file === "open-next.config.mjs") {
+						// Found it! Force delete and rewrite.
+						console.log(`[Fix] Overwriting config at: ${fullPath}`);
+						fs.rmSync(fullPath, { force: true }); // Delete the bad file
+						fs.cpSync(sourceConfigPath, fullPath); // Copy fresh from source
+						fs.chmodSync(fullPath, 0o644); // Ensure good permissions
+					}
+				} catch (err: any) {
+					// If statSync fails, it is likely the zombie file (-?????????).
+					if (file === "open-next.config.mjs") {
+						console.log(`[Fix] Found unreachable zombie: ${fullPath}. Nuking it...`);
+						try {
+							fs.rmSync(fullPath, { force: true }); // Force remove
+							fs.cpSync(sourceConfigPath, fullPath); // Copy fresh
+							fs.chmodSync(fullPath, 0o644); // Set permissions
+							console.log(`[Fix] Successfully resurrected file!`);
+						} catch (recoveryErr) {
+							console.error(`[Fix] Failed to resurrect: ${recoveryErr}`);
+						}
+					}
+				}
+			}
+		};
+		replaceZombieFile(outPackagePath);
+	} catch (e) {
+		console.warn(`[Fix] Replacement failed: ${e}`);
+	}
+	// -------------------------------------------------------------------------
+	// FIX END
+	// -------------------------------------------------------------------------
 
 	// Copy env files
 	buildHelper.copyEnvFile(appBuildOutputPath, packagePath, outputPath);
